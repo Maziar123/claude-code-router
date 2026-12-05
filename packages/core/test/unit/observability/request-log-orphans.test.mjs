@@ -40,6 +40,9 @@ test("#1930 sweep preserves old pending and shared live refs, and retries orphan
     const abandoned = orphan(dir, "aa-abandoned");
     const retry = orphan(dir, "ab-retry");
     const fresh = orphan(dir, "ac-fresh"); fs.utimesSync(fresh, new Date(), new Date());
+    // Retention deletes nothing without the shipper's cutoff, so opt in here to
+    // keep this test's stale-row cleanup meaningful.
+    fs.writeFileSync(`${dbFile}.keep-cutoff`, new Date().toISOString());
     await store.close();
     const remove = fs.rmSync;
     let failed = false;
