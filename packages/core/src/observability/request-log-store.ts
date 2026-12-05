@@ -428,7 +428,7 @@ export class RequestLogStore {
   private initPromise?: Promise<SqlDatabase>;
   private insertRequestStatement?: BetterSqliteStatement;
   private insertRouteTraceStatement?: BetterSqliteStatement;
-  private lastRetentionCleanupDay?: string;
+  private lastRetentionCleanupKey?: string;
   private bodySweep?: Generator<string>;
   private bodySweepCompletedAt = 0;
   private revision = 0;
@@ -1574,12 +1574,16 @@ export class RequestLogStore {
     database.transaction(() => this.sweepOrphanBodies(database)).immediate();
     const now = new Date();
     const dayKey = formatLocalDayKey(now);
-    if (this.lastRetentionCleanupDay === dayKey) {
+    // A shipper drops `<db>.keep-cutoff` once a row is durable elsewhere. Its
+    // raw value joins the memo key so a changed cutoff reruns on the same day.
+    const keepCutoff = readRequestLogKeepCutoff(this.dbFile);
+    const retentionKey = `${dayKey}|${keepCutoff.raw}`;
+    if (this.lastRetentionCleanupKey === retentionKey) {
       return;
     }
     pruneRawTraceEvents(database, now.getTime());
 
-    const cutoff = floorDay(now).toISOString();
+    const cutoff = requestLogRetentionCutoff(keepCutoff, now);
     const staleCount = firstNumber(
       queryRows(
         database,
@@ -1590,7 +1594,7 @@ export class RequestLogStore {
     );
 
     if (staleCount === 0) {
-      this.lastRetentionCleanupDay = dayKey;
+      this.lastRetentionCleanupKey = retentionKey;
       return;
     }
 
@@ -1607,7 +1611,7 @@ export class RequestLogStore {
       flushRequestLogBodyDeletes(database, this.bodyDir);
       if (removed === 0) break;
     }
-    this.lastRetentionCleanupDay = dayKey;
+    this.lastRetentionCleanupKey = retentionKey;
   }
 
   private sweepOrphanBodies(database: SqlDatabase): void {
@@ -4262,6 +4266,26 @@ function formatLocalDayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+// `<dbFile>.keep-cutoff` holds one UTC ISO timestamp written by the shipper.
+// A missing, empty or unparsable file yields no usable time and keeps every row.
+function readRequestLogKeepCutoff(dbFile: string): { raw: string; time?: number } {
+  try {
+    const raw = readFileSync(`${dbFile}.keep-cutoff`, "utf8").trim();
+    const time = Date.parse(raw);
+    return Number.isFinite(time) ? { raw, time } : { raw };
+  } catch {
+    return { raw: "" };
+  }
+}
+
+function requestLogRetentionCutoff(keepCutoff: { raw: string; time?: number }, now: Date): string {
+  if (keepCutoff.time === undefined) {
+    return new Date(0).toISOString();
+  }
+  // Even a future cutoff never crosses today's local midnight.
+  return new Date(Math.min(keepCutoff.time, floorDay(now).getTime())).toISOString();
 }
 
 function isoFromMs(value: number): string {

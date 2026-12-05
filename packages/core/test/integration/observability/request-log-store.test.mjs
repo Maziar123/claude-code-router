@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -2213,4 +2213,78 @@ test("#1801 unknown raw trace status is neutral while transport and HTTP errors 
     assert.equal(analysis.totals.errorCount, 2);
     assert.equal(analysis.totals.successRate, 1 / 3);
   } finally { await store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+async function recordRetentionRows(dbFile, agesMs) {
+  const store = new RequestLogStore(dbFile);
+  try {
+    for (const [index, ageMs] of agesMs.entries()) {
+      const startedAt = new Date(Date.now() - ageMs).toISOString();
+      await store.record({ completedAt: startedAt, startedAt, durationMs: 1, method: "POST", path: "/v1/messages", requestId: `retention-${index}`, statusCode: 200, url: "/v1/messages", requestHeaders: {}, responseHeaders: {}, requestBody: Buffer.from(`{"row":${index}}`), responseBodyText: "{}" });
+    }
+  } finally {
+    await store.close();
+  }
+}
+
+function countRequestLogRows(dbFile) {
+  const database = createBetterSqliteDatabase(dbFile);
+  try {
+    return database.prepare("SELECT COUNT(*) AS total FROM request_logs").get().total;
+  } finally {
+    database.close();
+  }
+}
+
+test("request-log retention obeys <db>.keep-cutoff and never crosses local midnight", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const nowIso = index => new Date(Date.now() - index).toISOString();
+  const scenarios = [
+    ["missing cutoff keeps every row", undefined, [5 * day, 2 * day, 0], 3],
+    ["valid cutoff deletes only rows below it", nowIso(4 * day), [5 * day, 2 * day, 0], 2],
+    ["empty cutoff keeps every row", "", [5 * day, 2 * day, 0], 3],
+    ["unparsable cutoff keeps every row", "not-a-date", [5 * day, 2 * day, 0], 3],
+    ["future cutoff is capped at local midnight", nowIso(-10 * day), [5 * day, 2 * day, 0], 1]
+  ];
+  for (const [label, keepCutoff, agesMs, expected] of scenarios) {
+    const dir = mkdtempSync(path.join(tmpdir(), "ccr-request-log-retention-"));
+    const dbFile = path.join(dir, "request-logs.sqlite");
+    try {
+      await recordRetentionRows(dbFile, agesMs);
+      if (keepCutoff !== undefined) {
+        writeFileSync(`${dbFile}.keep-cutoff`, keepCutoff);
+      }
+      const store = new RequestLogStore(dbFile);
+      try {
+        await store.list({ pageSize: 1 });
+      } finally {
+        await store.close();
+      }
+      assert.equal(countRequestLogRows(dbFile), expected, label);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }
+});
+
+test("a changed keep-cutoff reruns the same-day retention sweep", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const dir = mkdtempSync(path.join(tmpdir(), "ccr-request-log-retention-refresh-"));
+  const dbFile = path.join(dir, "request-logs.sqlite");
+  try {
+    await recordRetentionRows(dbFile, [2 * day]);
+    writeFileSync(`${dbFile}.keep-cutoff`, new Date(Date.now() - 4 * day).toISOString());
+    const store = new RequestLogStore(dbFile);
+    try {
+      await store.list({ pageSize: 1 });
+      assert.equal(countRequestLogRows(dbFile), 1);
+      writeFileSync(`${dbFile}.keep-cutoff`, new Date(Date.now() + 10 * day).toISOString());
+      await store.record({ completedAt: new Date().toISOString(), startedAt: new Date().toISOString(), durationMs: 1, method: "POST", path: "/v1/messages", requestId: "retention-trigger", statusCode: 200, url: "/v1/messages", requestHeaders: {}, responseHeaders: {}, requestBody: Buffer.from("{}"), responseBodyText: "{}" });
+      assert.equal(countRequestLogRows(dbFile), 1);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });
