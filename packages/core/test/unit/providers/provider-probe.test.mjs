@@ -1068,3 +1068,73 @@ test("#1941 a model-only Codex token passes inference probing without connector 
   assert.equal(report.passed.length, 1);
   assert.equal(urls.length, 1);
 });
+
+test("Novita preset candidates keep their /openai/v1 and /anthropic capabilities when the probe body returns MODEL_NOT_FOUND", async (t) => {
+  const previousFetch = globalThis.fetch;
+  const urls = [];
+
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    urls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    if (url.pathname === "/openai/v1/models") {
+      return new Response(JSON.stringify({ data: [{ id: "zai-org/glm-5.4", object: "model" }] }), {
+        headers: { "content-type": "application/json" },
+        status: 200
+      });
+    }
+    if (url.pathname.startsWith("/openai/v1/") && init?.method === "POST") {
+      return new Response(JSON.stringify({ code: 404, message: "model not found", reason: "MODEL_NOT_FOUND" }), {
+        headers: { "content-type": "application/json" },
+        status: 404
+      });
+    }
+    return new Response("404 page not found", { status: 404 });
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const result = await probeGatewayProviderCandidates({
+    apiKey: "sk_novita_probe",
+    candidates: [
+      {
+        baseUrl: "https://api.novita.ai/openai/v1",
+        declaredProtocols: ["openai_responses", "openai_chat_completions"],
+        protocols: ["openai_responses", "openai_chat_completions"],
+        source: "preset"
+      },
+      {
+        baseUrl: "https://api.novita.ai/anthropic",
+        declaredProtocols: ["anthropic_messages"],
+        protocols: ["anthropic_messages"],
+        source: "preset"
+      }
+    ],
+    forceRefresh: true,
+    mode: "models"
+  });
+
+  assert.deepEqual(result?.probe.capabilities.map(({ baseUrl, source, type }) => ({ baseUrl, source, type })), [
+    {
+      baseUrl: "https://api.novita.ai/openai/v1",
+      source: "preset",
+      type: "openai_responses"
+    },
+    {
+      baseUrl: "https://api.novita.ai/openai/v1",
+      source: "preset",
+      type: "openai_chat_completions"
+    },
+    {
+      baseUrl: "https://api.novita.ai/anthropic",
+      source: "preset",
+      type: "anthropic_messages"
+    }
+  ]);
+  assert.equal(result?.probe.detectedProtocol, "openai_responses");
+  assert.deepEqual(result?.probe.models, ["zai-org/glm-5.4"]);
+  assert.equal(urls.includes("GET /openai/v1/models"), true);
+  assert.equal(urls.includes("POST /openai/v1/chat/completions"), true);
+  assert.equal(urls.includes("POST /openai/v1/responses"), true);
+  assert.equal(urls.includes("POST /anthropic/v1/messages"), true);
+});

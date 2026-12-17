@@ -32,6 +32,9 @@ import {
   moonshotGlobalProviderPreset
 } from "@ccr/core/providers/presets/moonshot/index.ts";
 import {
+  novitaProviderPreset
+} from "@ccr/core/providers/presets/novita/index.ts";
+import {
   nvidiaProviderPreset
 } from "@ccr/core/providers/presets/nvidia/index.ts";
 import {
@@ -199,6 +202,29 @@ test("OpenCode Go preset resolves the official usage endpoint without matching Z
       window: "monthly"
     }
   ]);
+});
+
+test("Novita preset exposes the /openai/v1 and /anthropic endpoints", () => {
+  assert.equal(providerPresets.find((preset) => preset.id === "novita"), novitaProviderPreset);
+  assert.equal(novitaProviderPreset.name, "Novita");
+  assert.deepEqual(novitaProviderPreset.endpoints, [
+    {
+      baseUrl: "https://api.novita.ai/openai/v1",
+      label: "OpenAI",
+      protocols: ["openai_responses", "openai_chat_completions"]
+    },
+    {
+      baseUrl: "https://api.novita.ai/anthropic",
+      label: "Anthropic",
+      protocols: ["anthropic_messages"]
+    }
+  ]);
+  assert.equal(providerPresetMatchesBaseUrl(novitaProviderPreset, "https://api.novita.ai/openai/v1/responses"), true);
+  assert.equal(providerPresetMatchesBaseUrl(novitaProviderPreset, "https://api.novita.ai/anthropic/v1/messages"), true);
+  assert.equal(findProviderPresetByBaseUrlInList([novitaProviderPreset], "api.novita.ai")?.id, "novita");
+  assert.equal(findProviderPresetByBaseUrlInList([novitaProviderPreset], "https://api.novita.ai/openai")?.id, "novita");
+  assert.equal(findProviderPresetByIdentityInList([novitaProviderPreset], "api.novita.ai-1")?.id, "novita");
+  assert.equal(providerPresetMatchesBaseUrl(novitaProviderPreset, "https://api.other.test/openai/v1"), false);
 });
 
 test("NVIDIA preset exposes the hosted NIM OpenAI-compatible endpoint", () => {
